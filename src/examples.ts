@@ -48,8 +48,10 @@ C---TAATAAAAGGCATTTACTTTCACTGC------------------
   },
 ];
 
-// Counts follow the first example sequence without gaps. The plot maps them back to alignment columns.
-export const exampleRiboSeq: RiboSeqTrack = {
-  referenceName: exampleAlignment[0].name,
-  counts: createDummyRiboSeq(exampleAlignment[0].sequence),
-};
+// Each demo series follows its own ungapped sequence and uses a distinct seed.
+export const exampleRiboSeq: readonly RiboSeqTrack[] = exampleAlignment.map(
+  ({ name, sequence }, index) => ({
+    referenceName: name,
+    counts: createDummyRiboSeq(sequence, 42 + index),
+  }),
+);

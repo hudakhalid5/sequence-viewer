@@ -154,7 +154,7 @@ function alignmentBaseColor(base: string, category: ColumnCategory): string {
 // Render the overview and wrapped grid from the same column classifications.
 export function drawAlignment(
   sequences: readonly AlignedSequence[],
-  riboSeq?: RiboSeqTrack,
+  riboSeq?: readonly RiboSeqTrack[],
 ): void {
   if (sequences.length === 0) {
     return;
@@ -411,7 +411,7 @@ function drawAlignmentGrid(
 function drawSequenceOverview(
   sequences: readonly AlignedSequence[],
   columns: AlignmentColumn[],
-  riboSeq?: RiboSeqTrack,
+  riboSeq?: readonly RiboSeqTrack[],
 ): void {
   const alignmentLength = columns.length;
 
@@ -419,15 +419,18 @@ function drawSequenceOverview(
   const leftMargin = 150;
   const rightMargin = 30;
   const rowHeight = 40;
-  const reference = sequences.find(
-    ({ name }) => name === riboSeq?.referenceName,
-  );
-  // Map counts from ungapped reference positions to alignment columns.
-  const signal =
-    riboSeq && reference
-      ? mapRiboSeqToColumns(reference.sequence, riboSeq.counts)
+  const seriesNames = riboSeq?.map(({ referenceName }) => referenceName) ?? [];
+  // Map each series through its own reference row so gaps leave only that slot blank.
+  const signal = riboSeq?.flatMap(({ referenceName, counts }) => {
+    const reference = sequences.find(({ name }) => name === referenceName);
+    return reference
+      ? mapRiboSeqToColumns(reference.sequence, counts).map((bar) => ({
+          ...bar,
+          referenceName,
+        }))
       : [];
-  const signalTop = 38;
+  }) ?? [];
+  const signalTop = 64;
   const signalBottom = 144;
   const topMargin = signal.length > 0 ? signalBottom + 30 : 30;
   const height = topMargin + sequences.length * rowHeight + 40;
@@ -438,8 +441,14 @@ function drawSequenceOverview(
     .domain([0, alignmentLength])
     .range([leftMargin, width - rightMargin]);
 
-  const svg = d3
-    .select("#sequence-plot")
+  const container = d3.select("#sequence-plot");
+  const zoomControls = container
+    .append("div")
+    .attr("class", "d-flex flex-wrap gap-2 mb-2")
+    .attr("role", "group")
+    .attr("aria-label", "Alignment overview zoom");
+
+  const svg = container
     .append("svg")
     .attr("width", width)
     .attr("height", height);
@@ -459,7 +468,7 @@ function drawSequenceOverview(
     .attr("clip-path", "url(#alignment-overview-clip)")
     .append("g");
 
-  if (signal.length > 0 && reference) {
+  if (signal.length > 0) {
     // SVG y coordinates increase downward, so count zero maps to the bottom.
     const countScale = d3
       .scaleLinear()
@@ -473,7 +482,27 @@ function drawSequenceOverview(
       .attr("y", 19)
       .attr("font-size", 14)
       .attr("font-weight", "bold")
-      .text(`Ribo-seq · ${reference.name} reference · Dummy data`);
+      .text("Ribo-seq · Dummy data");
+
+    const color = d3.scaleOrdinal(seriesNames, ["#176b65", "#7042a6", "#a15c00"]);
+
+    const legend = svg
+      .append("g")
+      .selectAll("g")
+      .data(seriesNames)
+      .join("g")
+      .attr("transform", (_, index) => `translate(${leftMargin + index * 90}, 36)`);
+
+    legend.append("rect")
+      .attr("width", 10)
+      .attr("height", 10)
+      .attr("fill", color);
+
+    legend.append("text")
+      .attr("x", 15)
+      .attr("y", 9)
+      .attr("font-size", 12)
+      .text((name) => name);
 
     svg
       .append("text")
@@ -487,19 +516,25 @@ function drawSequenceOverview(
       .attr("transform", `translate(${leftMargin}, 0)`)
       .call(d3.axisLeft(countScale).ticks(4));
 
-    // Bind one rectangle to each mapped count and leave a little space between bars.
-    // The half-column offset centers each bar over its corresponding base.
-    const barWidth = (xScale(1) - xScale(0)) * 0.84;
+    // Divide one column into fixed species slots. Missing bars leave their slot empty.
+    const slotScale = d3.scaleBand<string>()
+      .domain(seriesNames)
+      .range([0, xScale(1) - xScale(0)])
+      .paddingInner(0.12)
+      .paddingOuter(0.15);
+
     zoomGroup
       .selectAll(".ribo-seq-bar")
       .data(signal)
       .join("rect")
       .attr("class", "ribo-seq-bar")
-      .attr("x", ({ column }) => xScale(column + 0.5) - barWidth / 2)
+      .attr("x", ({ column, referenceName }) =>
+        xScale(column) + slotScale(referenceName)!,
+      )
       .attr("y", ({ count }) => countScale(count))
-      .attr("width", barWidth)
+      .attr("width", slotScale.bandwidth())
       .attr("height", ({ count }) => signalBottom - countScale(count))
-      .attr("fill", "#176b65");
+      .attr("fill", ({ referenceName }) => color(referenceName));
   }
 
   svg
@@ -654,4 +689,20 @@ function drawSequenceOverview(
     });
 
   svg.call(zoomBehavior);
+
+  // Route the buttons through the same D3 behavior as wheel and drag gestures.
+  const actions = [
+    { label: "Zoom In", run: () => svg.call(zoomBehavior.scaleBy, 2) },
+    { label: "Zoom Out", run: () => svg.call(zoomBehavior.scaleBy, 0.5) },
+    { label: "Reset Zoom", run: () => svg.call(zoomBehavior.transform, d3.zoomIdentity) },
+  ];
+
+  zoomControls
+    .selectAll("button")
+    .data(actions)
+    .join("button")
+    .attr("type", "button")
+    .attr("class", "btn btn-sm btn-outline-secondary")
+    .text(({ label }) => label)
+    .on("click", (_, { run }) => run());
 }

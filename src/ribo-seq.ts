@@ -4,9 +4,9 @@ export type RiboSeqTrack = {
 };
 
 // Generate reproducible demo counts, including zero-count bases.
-export function createDummyRiboSeq(alignedReference: string): number[] {
+export function createDummyRiboSeq(alignedReference: string, initialSeed = 42): number[] {
   const length = alignedReference.replace(/-/g, "").length;
-  let seed = 42;
+  let seed = initialSeed;
 
   return Array.from({ length }, () => {
     // Advance a fixed seed so the demo looks the same each time.
