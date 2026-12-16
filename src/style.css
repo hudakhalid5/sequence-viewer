@@ -16,3 +16,15 @@
 #sequence-plot > svg {
   display: block;
 }
+
+.ribo-seq-tooltip {
+  position: fixed;
+  z-index: 10;
+  pointer-events: none;
+  white-space: pre-line;
+  padding: 0.45rem 0.65rem;
+  border-radius: 0.3rem;
+  background: #172d31;
+  color: #fff;
+  font-size: 0.875rem;
+}

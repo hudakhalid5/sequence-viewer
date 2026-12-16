@@ -519,16 +519,17 @@ function drawSequenceOverview(
   const riboSeqTitle = measured ? "Ribo-seq data" : "Ribo-seq data · Dummy data";
   const riboSeqAxisLabel = "Ribo-seq count";
 
+  const trackNames = new Map(
+    riboSeq?.map(({ referenceName, displayName }) => [referenceName, displayName]),
+  );
+  let updateRiboSeqRange: ((transform: d3.ZoomTransform) => void) | undefined;
+
   if (signal.length > 0 && stacked) {
     const columnWidth = xScale(1) - xScale(0);
     const barWidth = columnWidth * 0.84;
     const trackHeight = 80;
 
-    // One shared count range keeps equal counts the same height in all rows.
-    const countScale = d3.scaleLinear()
-      .domain([0, Math.max(1, d3.max(signal, ({ count }) => count) ?? 0)])
-      .nice()
-      .range([0, -trackHeight]);
+    const countScales = sequences.map(() => d3.scaleLinear().range([0, -trackHeight]));
     const trackBottom = (row: number) => rowY(row) - 18;
 
     svg.append("text")
@@ -544,23 +545,49 @@ function drawSequenceOverview(
       .attr("font-size", 12)
       .text(riboSeqAxisLabel);
 
-    svg.selectAll<SVGGElement, AlignedSequence>(".ribo-seq-count-axis")
+    const countAxes = svg
+      .selectAll<SVGGElement, AlignedSequence>(".ribo-seq-count-axis")
       .data(sequences)
       .join("g")
       .attr("class", "ribo-seq-count-axis")
-      .attr("transform", (_, row) => `translate(${leftMargin}, ${trackBottom(row)})`)
-      .call(d3.axisLeft(countScale).ticks(3));
+      .attr("transform", (_, row) => `translate(${leftMargin}, ${trackBottom(row)})`);
 
-    // Center each bar over its own alignment column and place it above its row.
-    zoomGroup.selectAll(".ribo-seq-bar")
+    const riboBars = zoomGroup.selectAll(".ribo-seq-bar")
       .data(signal)
       .join("rect")
       .attr("class", "ribo-seq-bar")
       .attr("x", ({ column }) => xScale(column + 0.5) - barWidth / 2)
-      .attr("y", ({ count, row }) => trackBottom(row) + countScale(count))
       .attr("width", barWidth)
-      .attr("height", ({ count }) => -countScale(count))
       .attr("fill", "#176b65");
+
+    updateRiboSeqRange = (transform) => {
+      const [start, end] = transform.rescaleX(xScale).domain();
+      const visibleBars = signal.filter(({ column }) =>
+        column + 0.5 >= start && column + 0.5 <= end,
+      );
+      const maxByRow = d3.rollup(
+        visibleBars,
+        (bars) => d3.max(bars, ({ count }) => count) ?? 0,
+        ({ row }) => row,
+      );
+
+      // Keep each axis and its bars on the same scale as the visible peak changes.
+      countAxes.each(function (_, row) {
+        const upper = (maxByRow.get(row) ?? 0) + 5;
+        const scale = countScales[row].domain([0, upper]);
+        // Leave room for the exact upper-limit label.
+        const ticks = scale.ticks(3).filter((value) => value < upper * 0.8);
+        d3.select(this).call(d3.axisLeft(scale).tickValues([...ticks, upper]));
+      });
+
+      riboBars
+        .attr("visibility", ({ column }) =>
+          column + 0.5 >= start && column + 0.5 <= end ? null : "hidden",
+        )
+        .attr("y", ({ count, row }) => trackBottom(row) + countScales[row](count))
+        .attr("height", ({ count, row }) => -countScales[row](count));
+    };
+    updateRiboSeqRange(initialTransform);
   } else if (signal.length > 0) {
     // SVG y coordinates increase downward, so count zero maps to the bottom.
     const countScale = d3
@@ -630,7 +657,28 @@ function drawSequenceOverview(
       .attr("fill", ({ referenceName }) => color(referenceName));
   }
 
-  const trackNames = new Map(riboSeq?.map(({ referenceName, displayName }) => [referenceName, displayName]));
+  const tooltip = container
+    .append("div")
+    .attr("class", "ribo-seq-tooltip")
+    .attr("role", "tooltip")
+    .property("hidden", true);
+
+  const hideTooltip = () => tooltip.property("hidden", true);
+
+  zoomGroup
+    .selectAll<SVGRectElement, (typeof signal)[number]>(".ribo-seq-bar")
+    .on("pointermove", (event: PointerEvent, { count }) => {
+      tooltip
+        .text(String(count))
+        .property("hidden", false);
+
+      const bounds = tooltip.node()!.getBoundingClientRect();
+      tooltip
+        .style("left", `${Math.max(4, Math.min(event.clientX + 12, window.innerWidth - bounds.width - 4))}px`)
+        .style("top", `${Math.max(4, Math.min(event.clientY + 12, window.innerHeight - bounds.height - 4))}px`);
+    })
+    .on("pointerleave", hideTooltip);
+
   svg
     .selectAll(".overview-label")
     .data(sequences)
@@ -748,6 +796,8 @@ function drawSequenceOverview(
     ])
     .on("zoom", (event) => {
       const transform = event.transform;
+      hideTooltip();
+      updateRiboSeqRange?.(transform);
 
       const nucleotideWidth = (xScale(1) - xScale(0)) * transform.k;
 
