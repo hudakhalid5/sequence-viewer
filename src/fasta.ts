@@ -1,5 +1,7 @@
 import type { AlignedSequence } from "./alignment";
 
+type FastaResult = { sequences: AlignedSequence[] } | { error: string };
+
 // Each FASTA header starts a record whose sequence can span multiple lines.
 function parseFasta(text: string): AlignedSequence[] {
   const sequences: AlignedSequence[] = [];
@@ -41,10 +43,7 @@ function parseFasta(text: string): AlignedSequence[] {
   return sequences;
 }
 
-// Return validated records or a message the viewer can show beside the inputs.
-export function readAlignedFasta(
-  text: string,
-): { sequences: AlignedSequence[] } | { error: string } {
+function readFasta(text: string, allowedBases: RegExp): FastaResult {
   const sequences = parseFasta(text);
 
   if (sequences.length === 0) {
@@ -59,7 +58,7 @@ export function readAlignedFasta(
   }
 
   const invalidRecord = sequences.find(
-    (record) => !/^[ACGTUN-]+$/.test(record.sequence),
+    (record) => !allowedBases.test(record.sequence),
   );
   if (invalidRecord) {
     return {
@@ -67,6 +66,14 @@ export function readAlignedFasta(
     };
   }
 
+  return { sequences };
+}
+
+export function readAlignedFasta(text: string): FastaResult {
+  const result = readFasta(text, /^[ACGTUN-]+$/);
+  if ("error" in result) return result;
+
+  const { sequences } = result;
   // Equal lengths let the renderer compare the same column across all records.
   const expectedLength = sequences[0].sequence.length;
   const unequalRecord = sequences.find(
@@ -78,5 +85,24 @@ export function readAlignedFasta(
     };
   }
 
-  return { sequences };
+  return result;
+}
+
+// Raw input can have different lengths. The engine will insert the gaps.
+export function readUnalignedFasta(text: string): FastaResult {
+  const input = text.trim();
+  if (!input.startsWith(">") || /^[^\S\r\n]*>[^\S\r\n]*$/m.test(input)) {
+    return { error: "Start each FASTA record with a named header, such as >Sequence_1." };
+  }
+
+  const result = readFasta(input, /^[ACGTUN]+$/);
+  if ("error" in result) return result;
+  if (result.sequences.length < 2) {
+    return { error: "Enter at least two unaligned nucleotide sequences." };
+  }
+  return result;
+}
+
+export function formatFasta(sequences: readonly AlignedSequence[]): string {
+  return sequences.map(({ name, sequence }) => `>${name}\n${sequence}\n`).join("");
 }

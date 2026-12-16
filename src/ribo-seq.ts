@@ -1,5 +1,6 @@
 export type RiboSeqTrack = {
   referenceName: string;
+  displayName?: string;
   counts: readonly number[];
 };
 

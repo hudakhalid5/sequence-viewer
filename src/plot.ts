@@ -155,6 +155,7 @@ function alignmentBaseColor(base: string, category: ColumnCategory): string {
 export function drawAlignment(
   sequences: readonly AlignedSequence[],
   riboSeq?: readonly RiboSeqTrack[],
+  { measured = false }: { measured?: boolean } = {},
 ): void {
   if (sequences.length === 0) {
     return;
@@ -173,8 +174,47 @@ export function drawAlignment(
       classifyColumn(sequences.map(({ sequence }) => sequence[position])),
   );
 
-  d3.select("#sequence-plot").selectAll("*").remove();
-  drawSequenceOverview(sequences, columns, riboSeq);
+  const container = d3.select("#sequence-plot");
+  container.selectAll("*").remove();
+
+  const overview = container.append("div");
+  const overviewElement = overview.node();
+  if (!overviewElement) return;
+
+  const showRiboSeq = Boolean(riboSeq?.length);
+  // The HBB demo offers both layouts. Measured tracks stay above their alignment rows.
+  if (showRiboSeq && !measured) {
+    const layoutLabel = container.insert("label", "div")
+      .attr("class", "d-block mb-2");
+    layoutLabel.append("span").attr("class", "me-2").text("Ribo-seq layout");
+    const layout = layoutLabel.append("select")
+      .attr("class", "form-select form-select-sm d-inline-block w-auto");
+
+    layout.selectAll("option")
+      .data([
+        { value: "stacked", label: "Above each alignment row" },
+        { value: "grouped", label: "Grouped bars" },
+      ])
+      .join("option")
+      .attr("value", ({ value }) => value)
+      .text(({ label }) => label);
+
+    layout.on("change", function () {
+      const chart = overview.select<SVGSVGElement>("svg").node();
+      const transform = chart ? d3.zoomTransform(chart) : d3.zoomIdentity;
+      overview.selectAll("*").remove();
+      drawSequenceOverview(
+        overviewElement,
+        sequences,
+        columns,
+        riboSeq,
+        this.value === "stacked",
+        transform,
+      );
+    });
+  }
+
+  drawSequenceOverview(overviewElement, sequences, columns, riboSeq, showRiboSeq, d3.zoomIdentity, measured);
   drawAlignmentGrid(sequences, columns);
 }
 
@@ -409,31 +449,38 @@ function drawAlignmentGrid(
 
 // Draw the alignment overview and its optional Ribo-seq track on a shared axis.
 function drawSequenceOverview(
+  element: HTMLDivElement,
   sequences: readonly AlignedSequence[],
   columns: AlignmentColumn[],
   riboSeq?: readonly RiboSeqTrack[],
+  stacked = false,
+  initialTransform = d3.zoomIdentity,
+  measured = false,
 ): void {
   const alignmentLength = columns.length;
 
   const width = 800;
   const leftMargin = 150;
   const rightMargin = 30;
-  const rowHeight = 40;
   const seriesNames = riboSeq?.map(({ referenceName }) => referenceName) ?? [];
   // Map each series through its own reference row so gaps leave only that slot blank.
   const signal = riboSeq?.flatMap(({ referenceName, counts }) => {
-    const reference = sequences.find(({ name }) => name === referenceName);
-    return reference
-      ? mapRiboSeqToColumns(reference.sequence, counts).map((bar) => ({
+    const row = sequences.findIndex(({ name }) => name === referenceName);
+    return row >= 0
+      ? mapRiboSeqToColumns(sequences[row].sequence, counts).map((bar) => ({
           ...bar,
           referenceName,
+          row,
         }))
       : [];
   }) ?? [];
   const signalTop = 64;
   const signalBottom = 144;
-  const topMargin = signal.length > 0 ? signalBottom + 30 : 30;
-  const height = topMargin + sequences.length * rowHeight + 40;
+  const rowHeight = stacked ? 120 : 40;
+  const topMargin = signal.length > 0 ? signalBottom + (stacked ? 0 : 30) : 30;
+  const rowY = (row: number) => topMargin + row * rowHeight;
+  const axisY = stacked ? rowY(sequences.length - 1) + 30 : rowY(sequences.length);
+  const height = axisY + 40;
 
   // Map alignment column boundaries to pixels for both tracks.
   const xScale = d3
@@ -441,7 +488,7 @@ function drawSequenceOverview(
     .domain([0, alignmentLength])
     .range([leftMargin, width - rightMargin]);
 
-  const container = d3.select("#sequence-plot");
+  const container = d3.select(element);
   const zoomControls = container
     .append("div")
     .attr("class", "d-flex flex-wrap gap-2 mb-2")
@@ -450,6 +497,7 @@ function drawSequenceOverview(
 
   const svg = container
     .append("svg")
+    .attr("class", "d-block")
     .attr("width", width)
     .attr("height", height);
 
@@ -468,7 +516,52 @@ function drawSequenceOverview(
     .attr("clip-path", "url(#alignment-overview-clip)")
     .append("g");
 
-  if (signal.length > 0) {
+  const riboSeqTitle = measured ? "Ribo-seq data" : "Ribo-seq data · Dummy data";
+  const riboSeqAxisLabel = "Ribo-seq count";
+
+  if (signal.length > 0 && stacked) {
+    const columnWidth = xScale(1) - xScale(0);
+    const barWidth = columnWidth * 0.84;
+    const trackHeight = 80;
+
+    // One shared count range keeps equal counts the same height in all rows.
+    const countScale = d3.scaleLinear()
+      .domain([0, Math.max(1, d3.max(signal, ({ count }) => count) ?? 0)])
+      .nice()
+      .range([0, -trackHeight]);
+    const trackBottom = (row: number) => rowY(row) - 18;
+
+    svg.append("text")
+      .attr("x", leftMargin)
+      .attr("y", 19)
+      .attr("font-size", 14)
+      .attr("font-weight", "bold")
+      .text(riboSeqTitle);
+
+    svg.append("text")
+      .attr("x", 10)
+      .attr("y", 42)
+      .attr("font-size", 12)
+      .text(riboSeqAxisLabel);
+
+    svg.selectAll<SVGGElement, AlignedSequence>(".ribo-seq-count-axis")
+      .data(sequences)
+      .join("g")
+      .attr("class", "ribo-seq-count-axis")
+      .attr("transform", (_, row) => `translate(${leftMargin}, ${trackBottom(row)})`)
+      .call(d3.axisLeft(countScale).ticks(3));
+
+    // Center each bar over its own alignment column and place it above its row.
+    zoomGroup.selectAll(".ribo-seq-bar")
+      .data(signal)
+      .join("rect")
+      .attr("class", "ribo-seq-bar")
+      .attr("x", ({ column }) => xScale(column + 0.5) - barWidth / 2)
+      .attr("y", ({ count, row }) => trackBottom(row) + countScale(count))
+      .attr("width", barWidth)
+      .attr("height", ({ count }) => -countScale(count))
+      .attr("fill", "#176b65");
+  } else if (signal.length > 0) {
     // SVG y coordinates increase downward, so count zero maps to the bottom.
     const countScale = d3
       .scaleLinear()
@@ -482,7 +575,7 @@ function drawSequenceOverview(
       .attr("y", 19)
       .attr("font-size", 14)
       .attr("font-weight", "bold")
-      .text("Ribo-seq · Dummy data");
+      .text(riboSeqTitle);
 
     const color = d3.scaleOrdinal(seriesNames, ["#176b65", "#7042a6", "#a15c00"]);
 
@@ -509,7 +602,7 @@ function drawSequenceOverview(
       .attr("x", 10)
       .attr("y", signalTop + 15)
       .attr("font-size", 12)
-      .text("Footprint count");
+      .text(riboSeqAxisLabel);
 
     svg
       .append("g")
@@ -537,6 +630,7 @@ function drawSequenceOverview(
       .attr("fill", ({ referenceName }) => color(referenceName));
   }
 
+  const trackNames = new Map(riboSeq?.map(({ referenceName, displayName }) => [referenceName, displayName]));
   svg
     .selectAll(".overview-label")
     .data(sequences)
@@ -544,14 +638,16 @@ function drawSequenceOverview(
     .append("text")
     .attr("class", "overview-label")
     .attr("x", 10)
-    .attr("y", (_, i) => topMargin + i * rowHeight + 5)
-    .text((d) => d.name)
-    .attr("font-size", 12);
+    .attr("y", (_, i) => rowY(i) + 5)
+    .attr("font-size", 12)
+    .text((d) => trackNames.get(d.name) ?? d.name)
+    .append("title")
+    .text((d) => d.name);
 
   // Treat the end of each sequence as a gap to close the final bar.
   sequences.forEach((item, rowIndex) => {
     const sequence = item.sequence;
-    const y = topMargin + rowIndex * rowHeight - 8;
+    const y = rowY(rowIndex) - 8;
 
     let segmentStart = -1;
 
@@ -593,7 +689,7 @@ function drawSequenceOverview(
     .join("text")
     .attr("class", "overview-nucleotide")
     .attr("x", (d) => xScale(d.position + 0.5))
-    .attr("y", (d) => topMargin + d.row * rowHeight + 2)
+    .attr("y", (d) => rowY(d.row) + 2)
     .attr("text-anchor", "middle")
     .attr("font-family", "monospace")
     .attr("font-size", 14)
@@ -628,10 +724,7 @@ function drawSequenceOverview(
   svg
     .append("g")
     .attr("class", "overview-axis")
-    .attr(
-      "transform",
-      `translate(0, ${topMargin + sequences.length * rowHeight})`,
-    )
+    .attr("transform", `translate(0, ${axisY})`)
     .call(drawPositionAxis(positionScale));
 
   svg
@@ -689,6 +782,9 @@ function drawSequenceOverview(
     });
 
   svg.call(zoomBehavior);
+  if (initialTransform !== d3.zoomIdentity) {
+    svg.call(zoomBehavior.transform, initialTransform);
+  }
 
   // Route the buttons through the same D3 behavior as wheel and drag gestures.
   const actions = [
